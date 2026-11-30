@@ -1,0 +1,27 @@
+
+rVNCc v1.2 (30.11.2026)
+
+- AmigaOS 4 VNC viewer with a ReAction interface, configurable shared
+  sessions, and a Reconnect action that remembers the last address.
+
+- Supports RFB 3.3, 3.7, and 3.8 with VNC password authentication or
+  no authentication. Supports Raw, CopyRect, RRE, Hextile, TRLE, Zlib,
+  ZRLE, and Tight. The archive includes Tight JPEG decoding.
+
+- Supports RichCursor, LastRect, DesktopSize, Bell, keyboard and mouse
+  input, and classic clipboard text transfers up to 16 MiB.
+
+- The archive includes certificate-verified VeNCrypt TLS for RFB 3.8
+  using AmiSSL v6. Set RVNCC_REQUIRE_TLS=1 to use the default trust
+  store or set RVNCC_TLS_CA to a PEM CA file. Connect to the IPv4
+  address listed in the server certificate.
+
+- List, upload, and download shared files with compatible rVNCd
+  servers. Two-way audio uses usb2audio.device first and falls back
+  to AHI. File sharing and audio use the rVNC extension to RFB 3.8.
+
+- Added Extended Clipboard text, ExtendedDesktopSize, CoRRE, TightPNG,
+  and Tight Without Zlib. Added native UltraVNC V2 file transfers.
+- Fixed DesktopSize updates terminated by LastRect. With updated rVNCd
+  peers, audio replies are separate from endpoint updates and local
+  download write failures cancel the transfer.

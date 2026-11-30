@@ -1,0 +1,20 @@
+# Build the distribution archive with make -f makefile_archive.
+ARCHIVE ?= $(CURDIR)/rVNCc.lha
+JPEG ?= 1
+PNG ?= 1
+TLS ?= 1
+
+.PHONY: all build_archive
+
+all: build_archive
+
+build_archive:
+	@set -eu; \
+	stage=$$(mktemp -d .rvncc-archive.XXXXXX); \
+	trap 'rm -rf "$$stage"' 0; \
+	mkdir -p "$$stage/rVNCc"; \
+	$(MAKE) -f makefile BINDIR="$$stage/bin" OBJDIR="$$stage/obj" JPEG=$(JPEG) PNG=$(PNG) TLS=$(TLS) all; \
+	cp "$$stage"/bin/*.exe "$$stage/rVNCc/rVNCc"; \
+	cp rVNCc.info LICENSE README.md rVNCc.RelNotes "$$stage/rVNCc/"; \
+	(cd "$$stage" && lha a rVNCc.lha rVNCc && lha t rVNCc.lha); \
+	mv -f "$$stage/rVNCc.lha" "$(ARCHIVE)"
