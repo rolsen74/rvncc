@@ -26,22 +26,28 @@ rVNCc v1.2 (30.11.2026)
   peers, audio replies are separate from endpoint updates and local
   download write failures cancel the transfer.
 
+
 rVNCc v1.3 (20.12.2026)  ## Beta version
 
 - Added an AmigaOS 3 Intuition viewer and a separate release archive for
   true-color RTG screens. The classic client supports the shared RFB
   decoder, desktop resizing, keyboard and wheel input, and classic and
   Extended Clipboard. TightPNG is available with static libpng.
+
 - Fixed additional viewer tabs, scoped reconnect and connection failure to
   the affected tab, and restored resize and disconnect updates after
   uniconifying the window. Switching tabs releases input in the old session.
+
 - Made socket writes cancellable and bounded so a stalled connection cannot
   indefinitely hold up both network workers during shutdown.
+
 - Fixed Extended Clipboard interoperability with sync-flushed zlib
   messages. The viewer now prepares the approved payload before it
   advertises it and reports text it cannot prepare.
+
 - Corrected ExtendedDesktopSize update requests, rejected truncated
   file-sharing paths, accommodated stereo expansion during mono audio
   playback, and reported log write failures.
+
 - Fixed shell help during an existing session and separated standalone PNG
   and non-PNG build outputs.
