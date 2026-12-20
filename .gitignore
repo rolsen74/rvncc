@@ -55,8 +55,8 @@ dkms.conf
 *.dwo
 
 # Amiga build output
-/bin/
-/obj/
+bin/
+obj/
+egm/
 /rVNCc.lha
-
 /rVNCc_aos3.lha
