@@ -12,31 +12,36 @@
 #define __USE_BASETYPE__
 #define __USE_INLINE__
 
-#include <proto/application.h>
-#include <proto/arexx.h>
-#include <proto/button.h>
-#include <proto/clicktab.h>
-#include <proto/commodities.h>
 #include <proto/dos.h>
 #include <proto/exec.h>
 #include <proto/graphics.h>
 #include <proto/intuition.h>
 #include <proto/input.h>
 #include <proto/keymap.h>
-#include <proto/label.h>
 #include <proto/iffparse.h>
+#include <proto/timer.h>
+#include <devices/input.h>
+#include <dos/dostags.h>
+#include <exec/memory.h>
+#include <stdio.h>
+#include <stdlib.h>
+#ifdef __amigaos4__
+#include <proto/application.h>
+#include <proto/arexx.h>
+#include <proto/button.h>
+#include <proto/clicktab.h>
+#include <proto/commodities.h>
+#include <proto/label.h>
 #include <proto/z.h>
 #include <proto/layers.h>
 #include <proto/layout.h>
 #include <proto/scroller.h>
 #include <proto/string.h>
-#include <proto/timer.h>
 #include <proto/utility.h>
 #include <proto/window.h>
 
 #include <classes/arexx.h>
 #include <classes/window.h>
-#include <devices/input.h>
 #include <gadgets/button.h>
 #include <gadgets/clicktab.h>
 #include <gadgets/layout.h>
@@ -56,12 +61,52 @@
 #undef  __NOGLOBALIFACE__
 #undef  __NOLIBBASE__
  
+typedef struct SocketIFace RFBSocket;
+typedef struct timeval RFBSocketTimeval;
+typedef uint32 RFBZLibSize;
+#define RFB_SOCKET(base, method, ...) (base)->method(__VA_ARGS__)
+#define RFB_SOCKET_ERROR(base) (base)->Errno()
+#define RFBAllocShared(size, clear) AllocVecTags((size), AVT_Type, MEMF_SHARED, \
+	(clear) ? AVT_Clear : TAG_IGNORE, 0, TAG_END)
+#define RFBZLibAvailable() (IZ != NULL)
+#else
+#include <amiga_compiler.h>
+#include <clib/alib_protos.h>
+#define __NOLIBBASE__
+#include <proto/bsdsocket.h>
+#undef __NOLIBBASE__
+#include <arpa/inet.h>
+#include <sys/select.h>
+#include <zlib.h>
+
+typedef uLongf RFBZLibSize;
+typedef int16_t int16;
+typedef int32_t int32;
+typedef uint8_t uint8;
+typedef uint16_t uint16;
+typedef uint32_t uint32;
+typedef uint64_t uint64;
+typedef struct Library RFBSocket;
+typedef struct timeval RFBSocketTimeval;
+#define RFB_SOCKET(base, method, ...) __##method((base), __VA_ARGS__)
+#define RFB_SOCKET_ERROR(base) __Errno((base))
+#define RFBAllocShared(size, clear) AllocVec((size), MEMF_PUBLIC | ((clear) ? MEMF_CLEAR : 0))
+#define RFBZLibAvailable() (1)
+#define InflateInit inflateInit
+#define InflateReset inflateReset
+#define Inflate inflate
+#define InflateEnd inflateEnd
+#define CompressBound compressBound
+#define Compress2 compress2
+#endif
+
 // --
 
 #include <stdarg.h>
-#include <stdio.h>
 #include <string.h>
+#ifdef __amigaos4__
 #include <strings.h>
+#endif
 #include <signal.h>
 #include <time.h>
 
@@ -322,13 +367,13 @@ struct ClientNode
 	uint64					cn_Send_Bytes;
 
 	struct Library *		cn_Read_SocketBase;
-	struct SocketIFace *	cn_Read_ISocket;
+	RFBSocket *	cn_Read_ISocket;
 	int						cn_Read_Socket;
 	struct Task *			cn_Read_TaskAdr;
 	bool					cn_Read_Stop;
 
 	struct Library *		cn_Send_SocketBase;
-	struct SocketIFace *	cn_Send_ISocket;
+	RFBSocket *	cn_Send_ISocket;
 	int						cn_Send_Socket;
 	int						cn_Send_DuplicateSendSocket;
 	struct Task *			cn_Send_TaskAdr;
@@ -347,7 +392,7 @@ struct ClientNode
 	bool cn_UltraSecurity;
 	struct RVNCUltraDownload *cn_UltraFile;
 	uint32 cn_ClipboardPeer, cn_ClipboardPending;
-	char *cn_ClipboardText;
+	uint8 *cn_ClipboardPayload;
 	uint32 cn_ClipboardLength;
 	z_stream cn_TightInflate[4];
 	bool cn_TightStream[4];
@@ -420,6 +465,7 @@ struct ClientCmd
 };
 
 struct ClientCmd *RFBNewCommand(int type);
+void RFBQueueKey(struct ClientNode *cn, int keycode, unsigned int qualifier);
 
 // --
 
@@ -464,6 +510,9 @@ struct Config
 
 struct StartMessage
 {
+#ifndef __amigaos4__
+	struct Message Message;
+#endif
 	struct Task *		Parent;
 	struct Config *		Config;
 	struct ClientNode *	Client;
@@ -471,6 +520,7 @@ struct StartMessage
 	bool				Started;
 };
 
+struct StartMessage *RFBGetWorkerStart(struct Task *self);
 void RFBReplyWorkerStart(struct StartMessage *start, bool started);
 int RFBStartWorker(struct Config *cfg, struct ClientNode *cn, uint8 *status,
 	bool *stop, const char *name, void (*entry)(void));
@@ -512,6 +562,7 @@ void			myGUI_HandleMainWindow(		struct Config *cfg );
 
 int				myGUI_OpenViewerWindow(		struct Config *cfg );
 void			myGUI_CloseViewerWindow(	struct Config *cfg );
+void			myGUI_RemoveViewerClient(	struct Config *cfg, struct ClientNode *cn );
 void			myGUI_HandleViewerWindow(	struct Config *cfg );
 
 struct ClientNode *GUI_ActiveClient(APTR tabs);
@@ -528,6 +579,7 @@ void				myStop_Client(			struct Config *cfg, struct ClientNode *cn );
 int					myStart_Client_Read(	struct Config *cfg, struct ClientNode *cn );
 void				myStop_Client_Read(		struct Config *cfg, struct ClientNode *cn );
 
+int RFBParseEndpoint(struct ClientNode *cn, const char *text);
 struct ClientNode *	myCreateNode(			struct Config *cfg );
 void				myDeleteNode(			struct Config *cfg, struct ClientNode *cn );
 
@@ -541,7 +593,9 @@ int		myNetRead(	struct Config *cfg, struct ClientNode *cn, void *buf, int len, i
 #define RFB_MESSAGE_IDLE_SECONDS 15
 void RFBStartReceiveDeadline(struct ClientNode *cn, uint32 seconds);
 int RFBReceiveSocket(struct Config *cfg, struct ClientNode *cn,
-	struct SocketIFace *socket, int fd, void *data, int length, int flags);
+	RFBSocket *socket, int fd, void *data, int length, int flags);
+int RFBSendSocket(struct ClientNode *cn, RFBSocket *socket, int fd,
+	const void *data, int length);
 int		myNetSend(	struct Config *cfg, struct ClientNode *cn, void *buf, int len );
 void *	myMalloc(	int size );
 void *	myCalloc(	int size );

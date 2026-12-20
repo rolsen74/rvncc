@@ -1,8 +1,9 @@
 # Build the distribution archive with make -f makefile_archive.
-ARCHIVE ?= $(CURDIR)/rVNCc.lha
-JPEG ?= 1
-PNG ?= 1
-TLS ?= 1
+SYS ?= AOS4
+ARCHIVE ?= $(CURDIR)/$(if $(filter AOS3,$(SYS)),rVNCc_aos3,rVNCc).lha
+JPEG ?= $(if $(filter AOS3,$(SYS)),0,1)
+PNG ?= $(if $(filter AOS3,$(SYS)),0,1)
+TLS ?= $(if $(filter AOS3,$(SYS)),0,1)
 
 .PHONY: all build_archive
 
@@ -13,8 +14,15 @@ build_archive:
 	stage=$$(mktemp -d .rvncc-archive.XXXXXX); \
 	trap 'rm -rf "$$stage"' 0; \
 	mkdir -p "$$stage/rVNCc"; \
-	$(MAKE) -f makefile BINDIR="$$stage/bin" OBJDIR="$$stage/obj" JPEG=$(JPEG) PNG=$(PNG) TLS=$(TLS) all; \
+	$(MAKE) -f makefile BINDIR="$$stage/bin" OBJDIR="$$stage/obj" SYS=$(SYS) JPEG=$(JPEG) PNG=$(PNG) TLS=$(TLS) all; \
 	cp "$$stage"/bin/*.exe "$$stage/rVNCc/rVNCc"; \
 	cp rVNCc.info LICENSE README.md rVNCc.RelNotes "$$stage/rVNCc/"; \
+	if [ "$(SYS)" = AOS3 ]; then \
+		cp "$(ZLIB_SRC)/LICENSE" "$$stage/rVNCc/LICENSE.zlib"; \
+		if [ "$(PNG)" = 1 ]; then \
+			if [ -z "$(PNG_LICENSE)" ]; then echo "PNG=1 on AmigaOS 3 requires PNG_LICENSE"; exit 1; fi; \
+			cp "$(PNG_LICENSE)" "$$stage/rVNCc/LICENSE.libpng"; \
+		fi; \
+	fi; \
 	(cd "$$stage" && lha a rVNCc.lha rVNCc && lha t rVNCc.lha); \
 	mv -f "$$stage/rVNCc.lha" "$(ARCHIVE)"

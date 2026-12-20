@@ -15,6 +15,8 @@
 #define USB2_FIRST_OUTPUT 0xfffffffdU
 #define USB2_PCM16LE 1
 #define PCM_BYTES (RVNC_MEDIA_CHUNK - 8)
+// A mono wire packet can double in size when played through a stereo endpoint.
+#define PLAYBACK_BYTES (2 * PCM_BYTES)
 
 struct USB2Format {
 	uint32_t encoding, rate, channels, bits, packetBytes, vendor, product;
@@ -25,8 +27,8 @@ struct RVNCAudio {
 	struct AHIRequest *request;
 	unsigned int rate, channels, wireChannels;
 	int input, usb, pending, failed, opened;
-	uint8_t samples[PCM_BYTES];
-	uint8_t queued[PCM_BYTES];
+	uint8_t samples[PLAYBACK_BYTES];
+	uint8_t queued[PLAYBACK_BYTES];
 	unsigned int queuedSize;
 };
 
@@ -231,8 +233,6 @@ int RVNCAudioPlay(RVNCAudio *audio, const uint8_t *packet, unsigned int size)
 	int dropped = audio->queuedSize != 0;
 	uint8_t *output = audio->pending ? audio->queued : audio->samples;
 	unsigned int frames = (size - 8) / (2 * audio->wireChannels);
-	if (frames > PCM_BYTES / (2 * audio->channels))
-		return 0;
 	const uint8_t *samples = packet + 8;
 	if (audio->channels == audio->wireChannels) {
 		copy_pcm(output, samples, size - 8, audio->usb);

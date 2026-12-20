@@ -66,7 +66,7 @@ int nr;
 
 // --
 
-static BPTR myOpenFile( struct Config *cfg, int needed, int *size )
+static BPTR myOpenFile( struct Config *cfg, int needed, int64 *size )
 {
 char *curname;
 BPTR file;
@@ -105,7 +105,7 @@ int len;
 
 	// -- Do we need to split the File?
 
-	if ( cursize + needed >= cfg->cfg_LogFileLimit )
+	if ( (int64)cursize + needed >= cfg->cfg_LogFileLimit )
 	{
 		curnr++;
 
@@ -128,9 +128,11 @@ int len;
 		goto bailout;
 	}
 
-	ChangeFilePosition( file, 0, OFFSET_END );
-
-	*size = (int) GetFilePosition( file );
+	if (!ChangeFilePosition(file, 0, OFFSET_END) || (*size = GetFilePosition(file)) < 0) {
+		Close(file);
+		file = 0;
+		goto bailout;
+	}
 
 	// --
 
@@ -155,8 +157,8 @@ static void LogAddString( struct Config *cfg, int type, time_t mytime, const cha
 struct tm *tm;
 BPTR file;
 char *s;
-char buf[32];
-int size;
+char buf[64];
+int64 size;
 int len;
 int pos;
 int h;
@@ -182,7 +184,8 @@ int h;
 	else if (( type & 0xf ) == LOGTYPE_Info )	s = " I: ";
 	else /* Warning */					s = " W: ";
 
-	strftime( buf, sizeof(buf), "\n[ %H:%M:%S %d-%b-%Y ]", tm );
+	if (!tm || !strftime(buf, sizeof(buf) - strlen(s), "\n[ %H:%M:%S %d-%b-%Y ]", tm))
+		goto failed;
 
 	strcat( buf, s );
 
@@ -216,22 +219,13 @@ int h;
 		// We need to write Header (h) + String (len)
 		file = myOpenFile( cfg, h + len, & size );
 
-		if ( file )
-		{
-			if ( size )
-			{
-				// Header with NewLine
-				Write( file, buf, h );
-			}
-			else
-			{
-				// Header Skip NewLine
-				Write( file, & buf[1], h-1 );
-			}
-
-			Write( file, & str[pos], len );
-			Close( file );
-		}
+		if (!file)
+			goto failed;
+		int offset = size ? 0 : 1;
+		bool written = Write(file, buf + offset, h - offset) == h - offset &&
+			Write(file, &str[pos], len) == len;
+		if (!Close(file) || !written)
+			goto failed;
 
 		// --
 
@@ -246,6 +240,9 @@ int h;
 bailout:
 
 	return;
+
+failed:
+	fprintf(stderr, "rVNCc: Could not append to the %s log.\n", cfg->cfg_LogFileName);
 }
 
 // --

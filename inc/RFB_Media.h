@@ -46,6 +46,7 @@ typedef struct {
 
 int RVNCShareName(const uint8_t *name, unsigned int length);
 int RVNCSharePath(char *path, const char *directory, const char *name);
+int RVNCReadPathSetting(const char *name, char *path, unsigned int capacity);
 int RVNCReceiveStart(RVNCReceive *receive, const char *destination);
 int RVNCReceiveWrite(RVNCReceive *receive, const uint8_t *data, unsigned int size);
 int RVNCReceiveFinish(RVNCReceive *receive);

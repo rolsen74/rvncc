@@ -50,7 +50,7 @@ void RVNCTLSLeaveReader(struct RVNCTLS *tls)
 	ReleaseSemaphore(&tls->lock);
 }
 
-static int flush_records(struct RVNCTLS *tls, struct SocketIFace *socket, int fd)
+static int flush_records(struct RVNCTLS *tls, struct SocketIFace *socket, int fd, struct ClientNode *cn)
 {
 	struct AmiSSLIFace *IAmiSSL = tls->ami;
 	BIO *output = SSL_get_wbio(tls->ssl);
@@ -60,7 +60,7 @@ static int flush_records(struct RVNCTLS *tls, struct SocketIFace *socket, int fd
 		if (size <= 0)
 			return 0;
 		for (int sent = 0; sent < size;) {
-			int count = socket->send(fd, data + sent, size - sent, 0);
+			int count = RFBSendSocket(cn, socket, fd, data + sent, size - sent);
 			if (count <= 0)
 				return 0;
 			sent += count;
@@ -151,7 +151,7 @@ struct RVNCTLS *RVNCTLSOpen(struct SocketIFace *socket, int fd,
 		ERR_clear_error();
 		int rc = SSL_do_handshake(tls->ssl);
 		int error = rc == 1 ? SSL_ERROR_NONE : SSL_get_error(tls->ssl, rc);
-		if (!flush_records(tls, socket, fd))
+		if (!flush_records(tls, socket, fd, cn))
 			goto failed;
 		if (rc == 1)
 			return tls;
@@ -182,7 +182,7 @@ int RVNCTLSRead(struct RVNCTLS *tls, struct SocketIFace *socket, int fd,
 		int rc = (flags & MSG_PEEK) ? SSL_peek(tls->ssl, data, length) :
 			SSL_read(tls->ssl, (unsigned char *)data + total, length - total);
 		int error = rc > 0 ? SSL_ERROR_NONE : SSL_get_error(tls->ssl, rc);
-		int flushed = flush_records(tls, socket, fd);
+		int flushed = flush_records(tls, socket, fd, cn);
 		ReleaseSemaphore(&tls->lock);
 		if (!flushed)
 			return -1;
@@ -208,7 +208,7 @@ int RVNCTLSRead(struct RVNCTLS *tls, struct SocketIFace *socket, int fd,
 }
 
 int RVNCTLSWrite(struct RVNCTLS *tls, struct SocketIFace *socket, int fd,
-	const void *data, int length)
+	const void *data, int length, struct ClientNode *cn)
 {
 	struct AmiSSLIFace *IAmiSSL = tls->ami;
 	int total = 0;
@@ -219,7 +219,7 @@ int RVNCTLSWrite(struct RVNCTLS *tls, struct SocketIFace *socket, int fd,
 		ObtainSemaphore(&tls->lock);
 		ERR_clear_error();
 		int rc = SSL_write(tls->ssl, (const unsigned char *)data + total, size);
-		int flushed = rc > 0 && flush_records(tls, socket, fd);
+		int flushed = rc > 0 && flush_records(tls, socket, fd, cn);
 		ReleaseSemaphore(&tls->lock);
 		if (!flushed)
 			return -1;

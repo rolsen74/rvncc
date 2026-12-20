@@ -19,7 +19,7 @@
 static int
 myOpen_Net ( struct Config * cfg, struct ClientNode * cn )
 {
-	struct SocketIFace * ISocket;
+	RFBSocket * ISocket;
 	int					 error;
 
 	error = TRUE;
@@ -32,7 +32,11 @@ myOpen_Net ( struct Config * cfg, struct ClientNode * cn )
 		goto bailout;
 	}
 
+	#ifdef __amigaos4__
 	ISocket = (APTR)GetInterface ( cn->cn_Send_SocketBase, "main", 1, NULL );
+#else
+	ISocket = cn->cn_Send_SocketBase;
+#endif
 
 	if ( ISocket == NULL )
 	{
@@ -42,22 +46,22 @@ myOpen_Net ( struct Config * cfg, struct ClientNode * cn )
 
 	cn->cn_Send_ISocket = ISocket;
 
-	ISocket->SocketBaseTags ( SBTM_SETVAL ( SBTC_BREAKMASK ), SIGBREAKF_CTRL_D | SIGBREAKF_CTRL_E, TAG_END );
+	RFB_SOCKET(ISocket, SocketBaseTags, SBTM_SETVAL ( SBTC_BREAKMASK ), SIGBREAKF_CTRL_D | SIGBREAKF_CTRL_E, TAG_END );
 
-	cn->cn_Send_Socket = ISocket->socket ( AF_INET, SOCK_STREAM, 0 );
+	cn->cn_Send_Socket = RFB_SOCKET(ISocket, socket, AF_INET, SOCK_STREAM, 0 );
 
 	if ( cn->cn_Send_Socket == -1 )
 	{
-		Log_PrintF ( cfg, LOGTYPE_Error, "Failed to create socket '%s' (%ld)", myStrError ( ISocket->Errno () ),
-					 ISocket->Errno () );
+		Log_PrintF ( cfg, LOGTYPE_Error, "Failed to create socket '%s' (%ld)", myStrError ( RFB_SOCKET_ERROR(ISocket) ),
+					 RFB_SOCKET_ERROR(ISocket) );
 		goto bailout;
 	}
 
-	cn->cn_Send_DuplicateSendSocket = ISocket->ReleaseCopyOfSocket ( cn->cn_Send_Socket, UNIQUE_ID );
+	cn->cn_Send_DuplicateSendSocket = RFB_SOCKET(ISocket, ReleaseCopyOfSocket, cn->cn_Send_Socket, UNIQUE_ID );
 
 	if ( cn->cn_Send_DuplicateSendSocket == -1 )
 	{
-		Log_PrintF ( cfg, LOGTYPE_Error, "Failed to clone Socket. (%d)", myStrError ( ISocket->Errno () ), ISocket->Errno () );
+		Log_PrintF ( cfg, LOGTYPE_Error, "Failed to clone Socket. (%d)", myStrError ( RFB_SOCKET_ERROR(ISocket) ), RFB_SOCKET_ERROR(ISocket) );
 		goto bailout;
 	}
 
@@ -73,28 +77,30 @@ bailout:
 static void
 myClose_Net ( struct Config * cfg UNUSED, struct ClientNode * cn )
 {
-	struct SocketIFace * ISocket;
+	RFBSocket * ISocket;
 	int					 s;
 
 	ISocket = cn->cn_Send_ISocket;
 
 	if ( cn->cn_Send_DuplicateSendSocket != -1 )
 	{
-		s = ISocket->ObtainSocket ( cn->cn_Send_DuplicateSendSocket, AF_INET, SOCK_STREAM, 0 );
+		s = RFB_SOCKET(ISocket, ObtainSocket, cn->cn_Send_DuplicateSendSocket, AF_INET, SOCK_STREAM, 0 );
 		if ( s != -1 )
-			ISocket->CloseSocket ( s );
+			RFB_SOCKET(ISocket, CloseSocket, s );
 		cn->cn_Send_DuplicateSendSocket = -1;
 	}
 
 	if ( cn->cn_Send_Socket != -1 )
 	{
-		ISocket->CloseSocket ( cn->cn_Send_Socket );
+		RFB_SOCKET(ISocket, CloseSocket, cn->cn_Send_Socket );
 		cn->cn_Send_Socket = -1;
 	}
 
 	if ( cn->cn_Send_ISocket )
 	{
+		#ifdef __amigaos4__
 		DropInterface ( (APTR)cn->cn_Send_ISocket );
+#endif
 		cn->cn_Send_ISocket = NULL;
 	}
 
@@ -110,7 +116,7 @@ myClose_Net ( struct Config * cfg UNUSED, struct ClientNode * cn )
 static int
 myVNC_1_Connect ( struct Config * cfg, struct ClientNode * cn )
 {
-	struct SocketIFace * ISocket;
+	RFBSocket * ISocket;
 	struct sockaddr_in	 saddr;
 	int					 err;
 	int					 rc;
@@ -125,9 +131,8 @@ myVNC_1_Connect ( struct Config * cfg, struct ClientNode * cn )
 	saddr.sin_family = AF_INET;
 	saddr.sin_port	 = htons ( cn->cn_ServerPort );
 
-	// Convert IPv4 and IPv6 addresses from text to binary form
-	//	rc = ISocket->inet_pton( AF_INET, "192.168.1.211", & saddr.sin_addr );
-	rc = ISocket->inet_pton ( AF_INET, cn->cn_ServerURL, &saddr.sin_addr );
+#ifdef __amigaos4__
+	rc = RFB_SOCKET(ISocket, inet_pton, AF_INET, cn->cn_ServerURL, &saddr.sin_addr );
 
 	if ( rc == 0 )
 	{
@@ -137,16 +142,21 @@ myVNC_1_Connect ( struct Config * cfg, struct ClientNode * cn )
 
 	if ( rc == -1 )
 	{
-		RFBSetSessionError(cn, "Could not read the server address (%d).", ISocket->Errno());
+		RFBSetSessionError(cn, "Could not read the server address (%d).", RFB_SOCKET_ERROR(ISocket));
 		goto bailout;
 	}
+#else
+	// The connection form validates all four IPv4 octets before startup.
+	saddr.sin_len = sizeof(saddr);
+	saddr.sin_addr.s_addr = RFB_SOCKET(ISocket, inet_addr, cn->cn_ServerURL);
+#endif
 
-	rc = ISocket->connect ( cn->cn_Send_Socket, (struct sockaddr *)&saddr, sizeof ( saddr ) );
+	rc = RFB_SOCKET(ISocket, connect, cn->cn_Send_Socket, (struct sockaddr *)&saddr, sizeof ( saddr ) );
 
 	if ( rc == -1 )
 	{
 		RFBSetSessionError(cn, "Could not connect to %s:%d (%d).",
-			cn->cn_ServerURL, cn->cn_ServerPort, ISocket->Errno());
+			cn->cn_ServerURL, cn->cn_ServerPort, RFB_SOCKET_ERROR(ISocket));
 		goto bailout;
 	}
 
@@ -275,6 +285,7 @@ myVNC_3_Auth ( struct Config * cfg, struct ClientNode * cn, int version )
 #ifndef HAVE_AMISSL
 	if ( useTLS )
 	{
+		RFBSetSessionError(cn, "TLS is configured but this rVNCc build lacks TLS.");
 		Log_PrintF ( cfg, LOGTYPE_Error, "TLS is configured but this rVNCc build lacks TLS" );
 		return TRUE;
 	}
@@ -307,6 +318,7 @@ myVNC_3_Auth ( struct Config * cfg, struct ClientNode * cn, int version )
 				return ( TRUE );
 			}
 			// The UltraVNC capability layer repeats negotiation before authentication.
+			#ifdef __amigaos4__
 			if ( version == RFB_38 && memchr ( types, RFB_SECURITY_ULTRA, count ) )
 			{
 				uint32 continuation;
@@ -317,6 +329,7 @@ myVNC_3_Auth ( struct Config * cfg, struct ClientNode * cn, int version )
 					return TRUE;
 				cn->cn_UltraSecurity = true;
 			}
+#endif
 #ifdef HAVE_AMISSL
 			if ( useTLS )
 			{
@@ -645,12 +658,16 @@ myVNC_7_SetEncoding ( struct Config * cfg, struct ClientNode * cn )
 		RFB_TIGHT_NO_ZLIB,
 		RFB_EXT_DESKTOP_SIZE,
 		RFB_EXT_CLIPBOARD,
+#ifdef __amigaos4__
 		RFB_CURSOR,
+#endif
 		RFB_DESKTOP_SIZE,
 		RFB_LAST_RECT,
+#ifdef __amigaos4__
 		RVNC_MEDIA_ENCODING,
 		RVNC_MEDIA_AUDIO_STATE_ENCODING,
 		RVNC_MEDIA_RELIABLE_ENCODING,
+#endif
 #ifdef HAVE_JPEG
 		RFB_JPEG_QUALITY_8,
 #endif
@@ -662,7 +679,7 @@ myVNC_7_SetEncoding ( struct Config * cfg, struct ClientNode * cn )
 		uint32 values[sizeof ( encodings ) / sizeof ( encodings[0] )];
 	} message = { .type = 2 };
 
-	if ( IZ )
+	if ( RFBZLibAvailable() )
 	{
 		cn->cn_ZRLE = InflateInit ( &cn->cn_ZRLEInflate ) == Z_OK;
 		cn->cn_Zlib = InflateInit ( &cn->cn_ZlibInflate ) == Z_OK;
@@ -672,11 +689,14 @@ myVNC_7_SetEncoding ( struct Config * cfg, struct ClientNode * cn )
 	{
 		if ( ( encodings[i] == RFB_TIGHT_PNG && cn->cn_Indexed ) || ( encodings[i] == RFB_ZRLE && ! cn->cn_ZRLE )
 			 || ( encodings[i] == RFB_ZLIB && ! cn->cn_Zlib )
-			 || ( ( encodings[i] == RFB_TIGHT_NO_ZLIB || encodings[i] == RFB_EXT_CLIPBOARD ) && ! IZ )
-			 || ( encodings[i] == RFB_TIGHT && ! IZ )
+			 || ( ( encodings[i] == RFB_TIGHT_NO_ZLIB || encodings[i] == RFB_EXT_CLIPBOARD ) && ! RFBZLibAvailable() )
+			 || ( encodings[i] == RFB_TIGHT && ! RFBZLibAvailable() )
+#ifdef __amigaos4__
 			 || ( ( encodings[i] == RVNC_MEDIA_ENCODING || encodings[i] == RVNC_MEDIA_AUDIO_STATE_ENCODING
 					|| encodings[i] == RVNC_MEDIA_RELIABLE_ENCODING )
-				  && ! cn->cn_Media ) )
+				  && ! cn->cn_Media )
+#endif
+		   )
 			continue;
 		message.values[message.count++] = htonl ( (uint32)encodings[i] );
 	}
@@ -833,9 +853,11 @@ myHandle_SendCmds ( struct Config * cfg, struct ClientNode * cn, struct ClientCm
 			break;
 		}
 
+#ifdef __amigaos4__
 		case CCCmd_Media:
 			err = RVNCClientMediaCommand ( cfg, cn, cc->cc_Data.cc_MediaOp, cc->cc_Path );
 			break;
+#endif
 
 		case CCCmd_SendClipboard:
 		{
@@ -920,10 +942,12 @@ myProcess_Main ( struct Config * cfg, struct ClientNode * cn )
 
 	Log_PrintF ( cfg, LOGTYPE_Info, "Client 7/8" );
 
+#ifdef __amigaos4__
 	if ( version == RFB_38 )
 		RVNCClientMediaInit ( cn );
 	if ( cn->cn_UltraSecurity )
 		RVNCUltraFileInit ( cn );
+#endif
 
 	if ( myVNC_7_SetEncoding ( cfg, cn ) )
 	{
@@ -992,7 +1016,11 @@ myProcess_Main ( struct Config * cfg, struct ClientNode * cn )
 		if ( update && myVNC_RequestUpdate ( cfg, cn, 0, 0, width, height, ! full ) )
 			goto bailout;
 
-		if ( RFBPollClipboard ( cfg, cn ) || RVNCClientMediaPoll ( cfg, cn ) || RVNCUltraFilePoll ( cfg, cn ) )
+		if ( RFBPollClipboard ( cfg, cn )
+#ifdef __amigaos4__
+		     || RVNCClientMediaPoll ( cfg, cn ) || RVNCUltraFilePoll ( cfg, cn )
+#endif
+		   )
 			goto bailout;
 		Delay ( cn->cn_Media ? 1 : 2 );
 	}
@@ -1047,8 +1075,10 @@ static void
 myProcess_Free ( struct Config * cfg, struct ClientNode * cn )
 {
 	myStop_Client_Read ( cfg, cn );
+#ifdef __amigaos4__
 	RVNCClientMediaClose ( cn );
 	RVNCUltraFileClose ( cn );
+#endif
 #ifdef HAVE_AMISSL
 	RVNCTLSClose ( cn->cn_TLS );
 	cn->cn_TLS = NULL;
@@ -1057,8 +1087,8 @@ myProcess_Free ( struct Config * cfg, struct ClientNode * cn )
 	myClose_Net ( cfg, cn );
 
 	ObtainSemaphore ( &cn->cn_Sema );
-	free(cn->cn_ClipboardText);
-	cn->cn_ClipboardText = NULL;
+	free(cn->cn_ClipboardPayload);
+	cn->cn_ClipboardPayload = NULL;
 	cn->cn_ClipboardLength = 0;
 	cn->cn_ClipboardPending = 0;
 	cn->cn_ClipboardPeer = 0;
@@ -1114,7 +1144,7 @@ static void
 myClientProcess ( void )
 {
 	struct Task *self = FindTask ( NULL );
-	struct StartMessage *start = self->tc_UserData;
+	struct StartMessage *start = RFBGetWorkerStart(self);
 	struct Config *cfg = start->Config;
 	struct ClientNode *cn = start->Client;
 	bool stopping;
@@ -1166,6 +1196,17 @@ myClientProcess ( void )
 
 // --
 
+struct StartMessage *RFBGetWorkerStart(struct Task *self)
+{
+#ifdef __amigaos4__
+	return self->tc_UserData;
+#else
+	struct MsgPort *port = &((struct Process *)self)->pr_MsgPort;
+	WaitPort(port);
+	return (struct StartMessage *)GetMsg(port);
+#endif
+}
+
 void RFBReplyWorkerStart(struct StartMessage *start, bool started)
 {
 	start->Started = started;
@@ -1183,27 +1224,48 @@ int RFBStartWorker(struct Config *cfg, struct ClientNode *cn, uint8 *status,
 	int signal = AllocSignal(-1);
 	if (signal < 0)
 		return TRUE;
-	struct StartMessage msg = {FindTask(NULL), cfg, cn, 1UL << signal, false};
+	struct StartMessage msg = {
+		.Parent = FindTask(NULL), .Config = cfg, .Client = cn, .Signal = 1UL << signal
+	};
 	*stop = false;
 	*status = PROCESS_Starting;
-	if (CreateNewProcTags(NP_Name, name, NP_Priority, 1, NP_Entry, entry,
-		NP_Child, TRUE, NP_UserData, &msg, TAG_END))
+	struct TagItem tags[] = {
+		{NP_Name, (ULONG)name}, {NP_Priority, 1}, {NP_Entry, (ULONG)entry},
+#ifdef __amigaos4__
+		{NP_Child, TRUE}, {NP_UserData, (ULONG)&msg},
+#else
+		{NP_StackSize, 32768},
+#endif
+		{TAG_END, 0}
+	};
+	struct Process *worker = CreateNewProc(tags);
+	if (worker) {
+#ifndef __amigaos4__
+		msg.Message.mn_Length = sizeof(msg);
+		PutMsg(&worker->pr_MsgPort, &msg.Message);
+#endif
 		Wait(msg.Signal);
-	else
+	} else
 		*status = PROCESS_Stopped;
 
 	FreeSignal(signal);
 	return !msg.Started;
 }
 
+// The caller holds Forbid while checking the task and posting its signal.
+static void request_worker_stop(uint8 status, struct Task *task, bool *stop)
+{
+	if (status == PROCESS_Running && !*stop) {
+		*stop = true;
+		Signal(task, SIGBREAKF_CTRL_D | SIGBREAKF_CTRL_E);
+	}
+}
+
 void RFBStopWorker(uint8 *status, struct Task **task, bool *stop)
 {
 	Forbid();
 	while (*status != PROCESS_Stopped) {
-		if (*status == PROCESS_Running && !*stop) {
-			*stop = true;
-			Signal(*task, SIGBREAKF_CTRL_D | SIGBREAKF_CTRL_E);
-		}
+		request_worker_stop(*status, *task, stop);
 		Permit();
 		Delay(2);
 		Forbid();
@@ -1219,6 +1281,11 @@ int myStart_Client(struct Config *cfg, struct ClientNode *cn)
 
 void myStop_Client(struct Config *cfg UNUSED, struct ClientNode *cn)
 {
+	// Either task can be waiting for the other to release the TLS semaphore.
+	Forbid();
+	request_worker_stop(cn->cn_Send_Status, cn->cn_Send_TaskAdr, &cn->cn_Send_Stop);
+	request_worker_stop(cn->cn_Read_Status, cn->cn_Read_TaskAdr, &cn->cn_Read_Stop);
+	Permit();
 	RFBStopWorker(&cn->cn_Send_Status, &cn->cn_Send_TaskAdr, &cn->cn_Send_Stop);
 }
 

@@ -22,10 +22,20 @@ int RVNCShareName(const uint8_t *name, unsigned int length)
 
 int RVNCSharePath(char *path, const char *directory, const char *name)
 {
-	if (strlen(directory) >= RVNC_MEDIA_PATH)
+	if (!*directory || strlen(directory) >= RVNC_MEDIA_PATH)
 		return 0;
 	strcpy(path, directory);
 	return AddPart(path, name, RVNC_MEDIA_PATH);
+}
+
+int RVNCReadPathSetting(const char *name, char *path, unsigned int capacity)
+{
+	int length = GetVar(name, path, capacity, 0);
+	int actual = IoErr();
+	if (length >= 0 && (unsigned int)length < capacity && actual >= 0 && (unsigned int)actual < capacity)
+		return length;
+	path[0] = 0;
+	return length < 0 && actual == ERROR_OBJECT_NOT_FOUND ? 0 : -1;
 }
 
 static int unused_path(const char *path)

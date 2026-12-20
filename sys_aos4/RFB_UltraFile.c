@@ -33,16 +33,17 @@ bool RVNCUltraFileInit(struct ClientNode *cn)
 	struct RVNCUltraDownload *ft = calloc(1, sizeof(*ft));
 	if (!ft)
 		return false;
-	int length = GetVar("RVNCC_DOWNLOAD_DIR", ft->local, sizeof(ft->local), 0);
-	if (length <= 0 || (size_t)length >= sizeof(ft->local))
+	int length = RVNCReadPathSetting("RVNCC_DOWNLOAD_DIR", ft->local, sizeof(ft->local));
+	if (!length)
 		strcpy(ft->local, "RAM:");
-	length = GetVar("RVNCC_ULTRA_DIR", ft->directory, sizeof(ft->directory) - 1, 0);
-	if (length < 3 || (size_t)length >= sizeof(ft->directory) - 1 ||
-	    ft->directory[1] != ':' || ft->directory[2] != '\\')
+	length = RVNCReadPathSetting("RVNCC_ULTRA_DIR", ft->directory, sizeof(ft->directory) - 1);
+	if (!length) {
 		strcpy(ft->directory, "C:\\");
-	length = strlen(ft->directory);
-	if (ft->directory[length - 1] != '\\')
+	} else if (length < 3 || ft->directory[1] != ':' || ft->directory[2] != '\\') {
+		ft->directory[0] = 0;
+	} else if (ft->directory[length - 1] != '\\') {
 		strcat(ft->directory, "\\");
+	}
 	cn->cn_UltraFile = ft;
 	return true;
 }
@@ -82,6 +83,10 @@ int RVNCUltraFileCommand(struct ClientNode *cn, unsigned int op, const char *pat
 	ObtainSemaphore(&cn->cn_Sema);
 	if (ft->phase != FT_IDLE) {
 		transfer_status(cn, "An UltraVNC file operation is already running.");
+	} else if (!ft->directory[0]) {
+		transfer_status(cn, "Invalid RVNCC_ULTRA_DIR path setting.");
+	} else if (op == RVNC_GET && !ft->local[0]) {
+		transfer_status(cn, "Invalid RVNCC_DOWNLOAD_DIR path setting.");
 	} else if (op != RVNC_LIST && (!RVNCShareName((const uint8_t *)name, length) ||
 		   strpbrk(name, ",<>\"|?*") || strlen(path) >= sizeof(ft->source) ||
 		   strlen(ft->directory) + length >= sizeof(ft->remote))) {

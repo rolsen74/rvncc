@@ -13,6 +13,7 @@
 
 // --
 
+#ifdef __amigaos4__
 int myGetFileSize( char *name, int *size )
 {
 BPTR h;
@@ -29,7 +30,7 @@ int retval;
 
 	filesize = GetFileSize( h );
 
-	if ( filesize < 0 )
+	if ( filesize < 0 || filesize > INT32_MAX )
 	{
 		retval = -1; // IO Error
 		goto bailout;
@@ -560,11 +561,48 @@ bailout:
 
 // --
 
+#endif
+
+int RFBParseEndpoint(struct ClientNode *cn, const char *text)
+{
+	const char *host, *separator;
+	char *end;
+	unsigned long port;
+	size_t size;
+	char address[16];
+	if (!text || !*text)
+		return TRUE;
+
+	host = strstr(text, "://");
+	host = host ? host + 3 : text;
+	separator = strchr(host, ':');
+	size = separator ? (size_t)(separator - host) : strlen(host);
+	if (!size || size >= 16)
+		return TRUE;
+
+	port = cn->cn_ServerPort;
+	if (separator)
+	{
+		if (separator[1] < '0' || separator[1] > '9')
+			return TRUE;
+		port = strtoul(separator + 1, &end, 10);
+		if (*end || !port || port > 65535)
+			return TRUE;
+	}
+	memcpy(address, host, size);
+	address[size] = 0;
+	cn->cn_ServerURL = myStrdup(address);
+	if (!cn->cn_ServerURL)
+		return TRUE;
+	cn->cn_ServerPort = port;
+	return FALSE;
+}
+
 struct ClientNode *myCreateNode( struct Config *cfg )
 {
 struct ClientNode *cn;
 
-	cn = AllocVecTags(sizeof(*cn), AVT_Type, MEMF_SHARED, AVT_Clear, 0, TAG_END);
+	cn = RFBAllocShared(sizeof(*cn), true);
 
 	if ( cn == NULL )
 	{
@@ -585,7 +623,7 @@ bailout:
 
 struct ClientCmd *RFBNewCommand(int type)
 {
-	struct ClientCmd *cmd = AllocVecTags(sizeof(*cmd), AVT_Type, MEMF_SHARED, AVT_Clear, 0, TAG_END);
+	struct ClientCmd *cmd = RFBAllocShared(sizeof(*cmd), true);
 	if (cmd)
 		cmd->cc_Type = type;
 	return cmd;
@@ -598,7 +636,7 @@ void RFBNotifyRefresh(struct ClientNode *cn)
 
 	ObtainSemaphore(&cn->cn_Sema);
 	if (!cn->cn_RefreshPending) {
-		struct CommandMessage *msg = AllocVecTags(sizeof(*msg), AVT_Type, MEMF_SHARED, AVT_Clear, 0, TAG_END);
+		struct CommandMessage *msg = RFBAllocShared(sizeof(*msg), true);
 		if (msg) {
 			cn->cn_RefreshPending = true;
 			msg->cm_Command = CMD_RFBRefresh;
@@ -650,9 +688,16 @@ void RFBSetSessionError(struct ClientNode *cn, const char *format, ...)
 
 static uint64 receive_time(void)
 {
+#ifdef __amigaos4__
 	struct TimeVal now;
 	GetUpTime(&now);
 	return (uint64)now.Seconds * 1000000 + now.Microseconds;
+#else
+	struct EClockVal clock;
+	ULONG frequency = ReadEClock(&clock);
+	uint64 ticks = (uint64)clock.ev_hi << 32 | clock.ev_lo;
+	return ticks / frequency * 1000000 + ticks % frequency * 1000000 / frequency;
+#endif
 }
 
 void RFBStartReceiveDeadline(struct ClientNode *cn, uint32 seconds)
@@ -661,7 +706,7 @@ void RFBStartReceiveDeadline(struct ClientNode *cn, uint32 seconds)
 }
 
 int RFBReceiveSocket(struct Config *cfg, struct ClientNode *cn,
-	struct SocketIFace *socket, int fd, void *data, int length, int flags)
+	RFBSocket *socket, int fd, void *data, int length, int flags)
 {
 	bool handshake = socket == cn->cn_Send_ISocket;
 	while (!(handshake ? cn->cn_Send_Stop : cn->cn_Read_Stop)) {
@@ -672,28 +717,30 @@ int RFBReceiveSocket(struct Config *cfg, struct ClientNode *cn,
 			return -1;
 		}
 
-		int size = socket->recv(fd, data, length, flags | MSG_DONTWAIT);
+		int size = RFB_SOCKET(socket, recv, fd, data, length, flags | MSG_DONTWAIT);
 		if (size >= 0) {
 			if (size && !handshake)
 				cn->cn_ReceiveDeadline = now + RFB_MESSAGE_IDLE_SECONDS * 1000000U;
 			return size;
 		}
-		int error = socket->Errno();
+		int error = RFB_SOCKET_ERROR(socket);
 		if (error != EWOULDBLOCK) {
 			RFBSetSessionError(cn, "Socket receive failed (%d).", error);
 			return -1;
 		}
 
 		uint32 remaining = cn->cn_ReceiveDeadline - now;
+#ifdef __amigaos4__
 		if (!handshake && RVNCClientMediaPump(cfg, cn))
 			remaining = MIN(remaining, 10000);
-		struct timeval timeout = {remaining / 1000000, remaining % 1000000};
+#endif
+		RFBSocketTimeval timeout = {remaining / 1000000, remaining % 1000000};
 		fd_set readfd;
 		FD_ZERO(&readfd);
 		FD_SET(fd, &readfd);
-		uint32 signal = SIGBREAKF_CTRL_D | SIGBREAKF_CTRL_E;
-		if (socket->WaitSelect(fd + 1, &readfd, NULL, NULL, &timeout, &signal) < 0) {
-			RFBSetSessionError(cn, "Socket wait failed (%d).", socket->Errno());
+		ULONG signal = SIGBREAKF_CTRL_D | SIGBREAKF_CTRL_E;
+		if (RFB_SOCKET(socket, WaitSelect, fd + 1, &readfd, NULL, NULL, (APTR)&timeout, &signal) < 0) {
+			RFBSetSessionError(cn, "Socket wait failed (%d).", RFB_SOCKET_ERROR(socket));
 			return -1;
 		}
 	}
@@ -703,7 +750,7 @@ int RFBReceiveSocket(struct Config *cfg, struct ClientNode *cn,
 int myNetRead(struct Config *cfg, struct ClientNode *cn, void *buffer, int length, int flags)
 {
 	// Handshake reads use the send task's socket.
-	struct SocketIFace *socket = cn->cn_Read_Idle ? cn->cn_Send_ISocket : cn->cn_Read_ISocket;
+	RFBSocket *socket = cn->cn_Read_Idle ? cn->cn_Send_ISocket : cn->cn_Read_ISocket;
 	int fd = cn->cn_Read_Idle ? cn->cn_Send_Socket : cn->cn_Read_Socket;
 	uint8 *data = buffer;
 	int received = 0;
@@ -743,9 +790,43 @@ int myNetRead(struct Config *cfg, struct ClientNode *cn, void *buffer, int lengt
 
 // --
 
+int RFBSendSocket(struct ClientNode *cn, RFBSocket *socket, int fd,
+	const void *data, int length)
+{
+	bool *stop = socket == cn->cn_Send_ISocket ? &cn->cn_Send_Stop : &cn->cn_Read_Stop;
+	uint64 deadline = receive_time() + RFB_MESSAGE_IDLE_SECONDS * 1000000U;
+	while (!*stop) {
+		uint64 now = receive_time();
+		if (now >= deadline) {
+			RFBSetSessionError(cn, "The server stopped accepting data.");
+			return -1;
+		}
+		int size = RFB_SOCKET(socket, send, fd, (APTR)data, length, MSG_DONTWAIT);
+		if (size >= 0)
+			return size;
+		int error = RFB_SOCKET_ERROR(socket);
+		if (error != EWOULDBLOCK) {
+			RFBSetSessionError(cn, "Socket send failed (%d).", error);
+			return -1;
+		}
+
+		uint32 remaining = deadline - now;
+		RFBSocketTimeval timeout = {remaining / 1000000, remaining % 1000000};
+		fd_set writefd;
+		FD_ZERO(&writefd);
+		FD_SET(fd, &writefd);
+		ULONG signal = SIGBREAKF_CTRL_D | SIGBREAKF_CTRL_E;
+		if (RFB_SOCKET(socket, WaitSelect, fd + 1, NULL, &writefd, NULL, (APTR)&timeout, &signal) < 0) {
+			RFBSetSessionError(cn, "Socket wait failed (%d).", RFB_SOCKET_ERROR(socket));
+			return -1;
+		}
+	}
+	return -1;
+}
+
 int myNetSend( struct Config *cfg, struct ClientNode *cn, void *buf, int len )
 {
-struct SocketIFace *ISocket;
+RFBSocket *ISocket;
 uint8 *data;
 int sent;
 int rc;
@@ -758,27 +839,17 @@ int rc;
 	while ( sent < len )
 	{
 #ifdef HAVE_AMISSL
-		if (cn->cn_TLS)
-			rc = RVNCTLSWrite(cn->cn_TLS, ISocket, cn->cn_Send_Socket, &data[sent], len - sent);
-		else
+		if (cn->cn_TLS) {
+			rc = RVNCTLSWrite(cn->cn_TLS, ISocket, cn->cn_Send_Socket, &data[sent], len - sent, cn);
+			if (rc < 0)
+				RFBSetSessionError(cn, "TLS send failed.");
+		} else
 #endif
-			rc = ISocket->send( cn->cn_Send_Socket, & data[sent], len - sent, 0 );
+			rc = RFBSendSocket(cn, ISocket, cn->cn_Send_Socket, &data[sent], len - sent);
 
 		if (rc <= 0) {
-			if (rc < 0) {
-#ifdef HAVE_AMISSL
-				if (cn->cn_TLS)
-					RFBSetSessionError(cn, "TLS send failed.");
-				else
-#endif
-				{
-					int error = ISocket->Errno();
-					RFBSetSessionError(cn, "Socket send failed (%d).", error);
-					Log_PrintF(cfg, LOGTYPE_Error, "Failed to send data '%s' (%ld)", myStrError(error), (long)error);
-				}
-			} else {
+			if (!rc)
 				RFBSetSessionError(cn, "The server closed the connection.");
-			}
 			break;
 		}
 

@@ -24,11 +24,14 @@ static int setting(const char *name)
 	return GetVar(name, value, sizeof(value), 0) == 1 && value[0] == '1';
 }
 
-static void path_setting(const char *name, char *path, unsigned int size)
+static int path_setting(struct ClientNode *cn, const char *name, char *path, unsigned int size)
 {
-	int length = GetVar(name, path, size, 0);
-	if (length <= 0 || (unsigned int)length >= size)
-		path[0] = 0;
+	int length = RVNCReadPathSetting(name, path, size);
+	if (length < 0) {
+		snprintf(cn->cn_MediaStatus, sizeof(cn->cn_MediaStatus), "Invalid %s path setting.", name);
+		Log_PrintF(cn->cn_Config, LOGTYPE_Warning, "%s", cn->cn_MediaStatus);
+	}
+	return length;
 }
 
 int RVNCClientMediaInit(struct ClientNode *cn)
@@ -36,14 +39,13 @@ int RVNCClientMediaInit(struct ClientNode *cn)
 	struct RVNCClientMedia *media = calloc(1, sizeof(*media));
 	if (!media)
 		return 0;
-	path_setting("RVNCC_GET", media->get, sizeof(media->get));
-	path_setting("RVNCC_PUT", media->put, sizeof(media->put));
-	path_setting("RVNCC_DOWNLOAD_DIR", media->downloadDir, sizeof(media->downloadDir));
+	path_setting(cn, "RVNCC_GET", media->get, sizeof(media->get));
+	path_setting(cn, "RVNCC_PUT", media->put, sizeof(media->put));
+	if (path_setting(cn, "RVNCC_DOWNLOAD_DIR", media->downloadDir, sizeof(media->downloadDir)) == 0)
+		strcpy(media->downloadDir, "RAM:");
 	media->list = setting("RVNCC_LIST");
 	media->sendAudio = setting("RVNCC_AUDIO_SEND");
 	media->receiveAudio = setting("RVNCC_AUDIO_RECEIVE");
-	if (!media->downloadDir[0])
-		strcpy(media->downloadDir, "RAM:");
 	cn->cn_Media = media;
 	return 1;
 }

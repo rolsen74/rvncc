@@ -46,6 +46,9 @@ static bool server_draws_cursor;
 static struct Hook wheel_hook;
 static char mediaStatus[128];
 static bool viewerDisconnected;
+static struct ClientNode *input_client;
+
+static void release_remote_input(struct Window *window, struct ClientNode *cn);
 
 static void show_shared_files(struct Window *win, char *files)
 {
@@ -125,6 +128,9 @@ static void set_viewer_pointer(struct Window *win, struct ClientNode *cn)
 void GUI_RefreshRFB(struct Config *cfg)
 {
 	struct Window *win = cfg->cfg_WinData[WIN_Viewer].WindowAdr;
+	if (!win)
+		return;
+
 	for (struct ClientNode *cn = (APTR)GetHead(&cfg->cfg_ClientHeader); cn;
 	     cn = (APTR)GetSucc((APTR)cn)) {
 		ObtainSemaphore(&cn->cn_Sema);
@@ -133,7 +139,7 @@ void GUI_RefreshRFB(struct Config *cfg)
 		int width = cn->cn_GfxWidth, height = cn->cn_GfxHeight;
 		ReleaseSemaphore(&cn->cn_Sema);
 
-		if (pending && win && cn->cn_ClickTab_DspGad) {
+		if (pending && cn->cn_ClickTab_DspGad) {
 			int old_width = 0, old_height = 0;
 			GetAttrs(cn->cn_ClickTab_DspGad,
 				 DGTAGA_ScreenWidth, &old_width, DGTAGA_ScreenHeight, &old_height, TAG_END);
@@ -148,6 +154,10 @@ void GUI_RefreshRFB(struct Config *cfg)
 	}
 	if (win) {
 		struct ClientNode *active = GUI_ActiveClient(GUIObjects[GID_ClientClickTab]);
+		if (active != input_client) {
+			release_remote_input(win, input_client);
+			input_client = active;
+		}
 		bool disconnected = false;
 		char files[sizeof(active->cn_SharedFiles)] = "";
 		bool showFiles = false;
@@ -416,7 +426,7 @@ Object *o;
 			n = AllocClickTabNode(
 				TNA_CloseGadget, TRUE,
 				TNA_UserData, cn,
-				TNA_Text, "1",
+				TNA_Text, cn->cn_ServerURL,
 				TAG_END
 			);
 
@@ -522,6 +532,19 @@ struct ClientNode *cn;
 	);
 }
 
+void myGUI_RemoveViewerClient(struct Config *cfg, struct ClientNode *cn)
+{
+	if (input_client == cn)
+		input_client = NULL;
+	Remove(&cn->cn_Node);
+	if (cn->cn_ClickTab_Node) {
+		set_viewer_pointer(cfg->cfg_WinData[WIN_Viewer].WindowAdr, NULL);
+		SetAttrs(GUIObjects[GID_ClientClickTab], CLICKTAB_Labels, NULL, TAG_END);
+		myFreeClientTabNode(cfg, cn);
+		myRefreshClientTabList(cfg);
+	}
+}
+
 // --
 
 int myGUI_OpenViewerWindow( struct Config *cfg )
@@ -539,12 +562,19 @@ int error;
 			if ( cfg->cfg_WinData[WIN_Viewer].Status == WINSTAT_Open )
 			{
 				cfg->cfg_WinData[WIN_Viewer].WindowAdr = (APTR) IDoMethod( GUIObjects[ GID_Window ], WM_OPEN, NULL );
+				error = cfg->cfg_WinData[WIN_Viewer].WindowAdr == NULL;
 			}
 		}
 		else
 		{
 			WindowToFront( cfg->cfg_WinData[WIN_Viewer].WindowAdr );
 			ActivateWindow( cfg->cfg_WinData[WIN_Viewer].WindowAdr );
+		}
+		if (!error) {
+			struct ClientNode *last = (APTR)GetTail(&cfg->cfg_ClientHeader);
+			if (last && !last->cn_ClickTab_Node)
+				myRefreshClientTabList(cfg);
+			GUI_RefreshRFB(cfg);
 		}
 		goto bailout;
 	}
@@ -702,6 +732,7 @@ UnlockPubScreen( NULL, scr );
 	}
 
 	error = FALSE;
+	GUI_RefreshRFB(cfg);
 
 bailout:
 
@@ -736,6 +767,7 @@ struct Window *win;
 	FreeVec(blank_pointer);
 	blank_pointer = NULL;
 	cursor_gadget = NULL;
+	input_client = NULL;
 	native_pointer_hidden = false;
 	GUIObjects[ GID_Window ] = NULL;
 	cfg->cfg_WinData[WIN_Viewer].WindowAdr = NULL;
@@ -806,8 +838,7 @@ BOOL theend;
 			{
 				cfg->cfg_WinData[WIN_Viewer].Status = WINSTAT_Open;
 				cfg->cfg_WinData[WIN_Viewer].WindowAdr = (APTR) IDoMethod( GUIObjects[ GID_Window ], WM_OPEN, NULL );
-				set_viewer_pointer(cfg->cfg_WinData[WIN_Viewer].WindowAdr,
-					GUI_ActiveClient(GUIObjects[GID_ClientClickTab]));
+				GUI_RefreshRFB(cfg);
 				break;
 			}
 
@@ -815,8 +846,18 @@ BOOL theend;
 				unsigned int id = result & WMHI_GADGETMASK;
 				if (id == GID_SendClipboard)
 					send_clipboard();
-				if (id == GID_Reconnect)
-					theend = TRUE;
+				if (id == GID_Reconnect) {
+					struct ClientNode *active = GUI_ActiveClient(GUIObjects[GID_ClientClickTab]);
+					if (active && (GetHead(&cfg->cfg_ClientHeader) != &active->cn_Node ||
+					    GetSucc(&active->cn_Node))) {
+						myGUI_RemoveViewerClient(cfg, active);
+						myDeleteNode(cfg, active);
+						cfg->cfg_WinData[WIN_Main].Status = WINSTAT_Open;
+						myGUI_OpenMainWindow(cfg);
+					} else {
+						theend = TRUE;
+					}
+				}
 				if (id == GID_ListFiles)
 					request_media(cfg, RVNC_LIST);
 				if (id == GID_Download)
@@ -838,13 +879,8 @@ BOOL theend;
 						    !GetSucc(&closed->cn_Node))
 							theend = TRUE;
 						else if (closed) {
-							set_viewer_pointer(cfg->cfg_WinData[WIN_Viewer].WindowAdr, NULL);
-							SetAttrs(GUIObjects[GID_ClientClickTab], CLICKTAB_Labels, NULL, TAG_END);
-							myFreeClientTabNode(cfg, closed);
-							Remove(&closed->cn_Node);
-							myStop_Client(cfg, closed);
+							myGUI_RemoveViewerClient(cfg, closed);
 							myDeleteNode(cfg, closed);
-							myRefreshClientTabList(cfg);
 						}
 					}
 				}

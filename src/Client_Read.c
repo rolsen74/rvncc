@@ -18,7 +18,7 @@
 
 static int myOpen_Net( struct Config *cfg, struct ClientNode *cn )
 {
-struct SocketIFace *ISocket;
+RFBSocket *ISocket;
 int error;
 int s;
 int d;
@@ -33,7 +33,11 @@ int d;
 		goto bailout;
 	}
 
-	ISocket = (APTR) GetInterface( cn->cn_Read_SocketBase, "main", 1, NULL );
+	#ifdef __amigaos4__
+	ISocket = (APTR)GetInterface ( cn->cn_Read_SocketBase, "main", 1, NULL );
+#else
+	ISocket = cn->cn_Read_SocketBase;
+#endif
 
 	if ( ISocket == NULL )
 	{
@@ -43,15 +47,14 @@ int d;
 
 	cn->cn_Read_ISocket = ISocket;
 
-	ISocket->SocketBaseTags(
-		SBTM_SETVAL(SBTC_BREAKMASK), SIGBREAKF_CTRL_D|SIGBREAKF_CTRL_E,
+	RFB_SOCKET(ISocket, SocketBaseTags, SBTM_SETVAL(SBTC_BREAKMASK), SIGBREAKF_CTRL_D|SIGBREAKF_CTRL_E,
 		TAG_END
 	);
 
 	// --
 
 	d = cn->cn_Send_DuplicateSendSocket;
-	s = ISocket->ObtainSocket( d, AF_INET, SOCK_STREAM, 0 );
+	s = RFB_SOCKET(ISocket, ObtainSocket, d, AF_INET, SOCK_STREAM, 0 );
 
 	if ( s == -1 )
 	{
@@ -75,19 +78,21 @@ bailout:
 
 static void myClose_Net( struct Config *cfg UNUSED, struct ClientNode *cn )
 {
-struct SocketIFace *ISocket;
+RFBSocket *ISocket;
 
 	ISocket = cn->cn_Read_ISocket;
 
 	if ( cn->cn_Read_Socket != -1 )
 	{
-		ISocket->CloseSocket( cn->cn_Read_Socket );
+		RFB_SOCKET(ISocket, CloseSocket, cn->cn_Read_Socket );
 		cn->cn_Read_Socket = -1;
 	}
 
 	if ( cn->cn_Read_ISocket )
 	{
+		#ifdef __amigaos4__
 		DropInterface( (APTR) cn->cn_Read_ISocket );
+#endif
 		cn->cn_Read_ISocket = NULL;
 	}
 
@@ -127,7 +132,9 @@ static void myProcess_Free( struct Config *cfg, struct ClientNode *cn )
 #ifdef HAVE_AMISSL
 	RVNCTLSLeaveReader(cn->cn_TLS);
 #endif
+#ifdef __amigaos4__
 	RVNCClientMediaCloseRead(cn);
+#endif
 	myClose_Net( cfg, cn );
 
 }
@@ -327,7 +334,7 @@ static bool read_tight(RFBInput wire, struct ClientNode *cn, RFBPixels dst, bool
 	if (raw)
 		return length == (size_t)row * dst.height &&
 			RFBReadTightPixels(wire, dst, filter, palette, colors);
-	if (!IZ)
+	if (!RFBZLibAvailable())
 		return false;
 	unsigned int stream = mode & 3;
 	if (!cn->cn_TightStream[stream]) {
@@ -354,13 +361,13 @@ bool RFBResizeFramebuffer(struct ClientNode *cn, unsigned int width, unsigned in
 		return false;
 
 	size_t size = (size_t)width * height * sizeof(uint32);
-	uint8 *memory = AllocVecTags(size, AVT_Type, MEMF_SHARED, AVT_Clear, 0, TAG_END);
+	uint8 *memory = RFBAllocShared(size, true);
 	if (!memory)
 		return false;
 
 	uint8 *indices = NULL;
 	if (cn->cn_Indexed) {
-		indices = AllocVecTags(size / 4, AVT_Type, MEMF_SHARED, AVT_Clear, 0, TAG_END);
+		indices = RFBAllocShared(size / 4, true);
 		if (!indices) {
 			FreeVec(memory);
 			return false;
@@ -385,7 +392,6 @@ bool RFBResizeFramebuffer(struct ClientNode *cn, unsigned int width, unsigned in
 	cn->cn_GfxIndices = indices;
 	cn->cn_GfxWidth = width;
 	cn->cn_GfxHeight = height;
-	cn->cn_FullUpdate = TRUE;
 	ReleaseSemaphore(&cn->cn_Sema);
 	if (old)
 		FreeVec(old);
@@ -403,9 +409,9 @@ static bool read_cursor(RFBInput in, struct ClientNode *cn, unsigned int x, unsi
 	if (w && h) {
 		if (x >= w || y >= h || w > 1024 || h > 1024)
 			return false;
-		pixels = AllocVecTags((size_t)w * h * sizeof(*pixels), AVT_Type, MEMF_SHARED, TAG_END);
+		pixels = RFBAllocShared((size_t)w * h * sizeof(*pixels), false);
 		if (cn->cn_Indexed)
-			indices = AllocVecTags((size_t)w * h, AVT_Type, MEMF_SHARED, TAG_END);
+			indices = RFBAllocShared((size_t)w * h, false);
 		uint8 *mask = malloc((w + 7) / 8);
 		if (!pixels || !mask || (cn->cn_Indexed && !indices) ||
 		    !RFBReadRaw(in, (RFBPixels){pixels, w, w, h, cn->cn_Indexed})) {
@@ -540,6 +546,7 @@ static bool framebuffer_update(struct ClientNode *cn, RFBInput in)
 		return false;
 	unsigned int count = RFBGet16(header + 1);
 	bool refresh = false;
+	bool full = false;
 	for (unsigned int i = 0; i < count; ++i) {
 		if (!in.read(in.context, rect, sizeof(rect)))
 			return false;
@@ -549,10 +556,12 @@ static bool framebuffer_update(struct ClientNode *cn, RFBInput in)
 		if (encoding == RFB_LAST_RECT)
 			break;
 		switch (encoding) {
+#ifdef __amigaos4__
 			case RVNC_MEDIA_ENCODING:
 				if (x || y || w || h || !RVNCClientMediaOffer(cn, in))
 					return false;
 				break;
+#endif
 			case RFB_EXT_DESKTOP_SIZE:
 				if (!read_desktop_layout(in, cn, y, w, h))
 					return false;
@@ -560,6 +569,7 @@ static bool framebuffer_update(struct ClientNode *cn, RFBInput in)
 			case RFB_DESKTOP_SIZE:
 				if (!RFBResizeFramebuffer(cn, w, h))
 					return false;
+				full = true;
 				break;
 			case RFB_CURSOR:
 				if (!read_cursor(in, cn, x, y, w, h))
@@ -579,6 +589,7 @@ static bool framebuffer_update(struct ClientNode *cn, RFBInput in)
 	if (refresh)
 		RFBNotifyRefresh(cn);
 	ObtainSemaphore(&cn->cn_Sema);
+	cn->cn_FullUpdate |= full;
 	cn->cn_GotUpdate = TRUE;
 	ReleaseSemaphore(&cn->cn_Sema);
 	return true;
@@ -651,8 +662,10 @@ static int myHandleServerMessage(struct Config *cfg, struct ClientNode *cn)
 			DisplayBeep(NULL);
 			return FALSE;
 		case 3: ok = RFBReceiveClipboard(cn, in); break;
+#ifdef __amigaos4__
 		case 7: ok = RVNCUltraFileRead(cn, in); break;
 		case RVNC_MEDIA_MESSAGE: ok = RVNCClientMediaRead(cfg, cn, in); break;
+#endif
 		default:
 			RFBSetSessionError(cn, "Unsupported server message %u.", type);
 			return TRUE;
@@ -664,7 +677,7 @@ static int myHandleServerMessage(struct Config *cfg, struct ClientNode *cn)
 
 static void myProcess_Main(struct Config *cfg, struct ClientNode *cn)
 {
-	struct SocketIFace *socket = cn->cn_Read_ISocket;
+	RFBSocket *socket = cn->cn_Read_ISocket;
 	cn->cn_Read_Running = TRUE;
 
 	while (cn->cn_Read_Running && !cn->cn_Read_Stop) {
@@ -676,21 +689,25 @@ static void myProcess_Main(struct Config *cfg, struct ClientNode *cn)
 		fd_set readfd;
 		FD_ZERO(&readfd);
 		FD_SET(cn->cn_Read_Socket, &readfd);
-		uint32 signal = SIGBREAKF_CTRL_D | SIGBREAKF_CTRL_E;
-		struct timeval timeout = {0, 10000};
-		int pumpAudio = RVNCClientMediaPump(cfg, cn);
+		ULONG signal = SIGBREAKF_CTRL_D | SIGBREAKF_CTRL_E;
+		APTR timeout = NULL;
+#ifdef __amigaos4__
+		RFBSocketTimeval audioTimeout = {0, 10000};
+		if (RVNCClientMediaPump(cfg, cn))
+			timeout = &audioTimeout;
+#endif
 		int ready;
 #ifdef HAVE_AMISSL
 		if (cn->cn_TLS && RVNCTLSPending(cn->cn_TLS))
 			ready = 1;
 		else
 #endif
-			ready = socket->WaitSelect(cn->cn_Read_Socket + 1, &readfd, NULL, NULL,
-				pumpAudio ? &timeout : NULL, &signal);
+			ready = RFB_SOCKET(socket, WaitSelect, cn->cn_Read_Socket + 1, &readfd, NULL, NULL,
+				timeout, &signal);
 		if (cn->cn_Read_Stop)
 			break;
 		if (ready < 0) {
-			RFBSetSessionError(cn, "Socket wait failed (%d).", socket->Errno());
+			RFBSetSessionError(cn, "Socket wait failed (%d).", RFB_SOCKET_ERROR(socket));
 			break;
 		}
 		if (ready && FD_ISSET(cn->cn_Read_Socket, &readfd) && myHandleServerMessage(cfg, cn))
@@ -707,7 +724,7 @@ static void myProcess_Main(struct Config *cfg, struct ClientNode *cn)
 static void myClientProcess(void)
 {
 	struct Task *self = FindTask(NULL);
-	struct StartMessage *start = self->tc_UserData;
+	struct StartMessage *start = RFBGetWorkerStart(self);
 	struct Config *cfg = start->Config;
 	struct ClientNode *cn = start->Client;
 	bool started = myProcess_Init(cfg, cn);

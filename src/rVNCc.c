@@ -179,28 +179,8 @@ BPTR newdir;
 int cnt;
 int result = RETURN_FAIL;
 
-	// -- Program Duplication Check
-
-	Forbid();
-
 	ProgramTask = FindTask( NULL );
 	prgname = ProgramTask->tc_Node.ln_Name;
-	ProgramTask->tc_Node.ln_Name = "<NULL>";
-
-	task = FindTask( "RVNC" );
-
-	if ( task )
-	{
-		ProgramTask->tc_Node.ln_Name = prgname;
-
-		Signal( task, SIGBREAKF_CTRL_D | SIGBREAKF_CTRL_E );
-		Permit();
-		return( 0 );
-	}
-
-	ProgramTask->tc_Node.ln_Name = "RVNC";
-
-	Permit();
 
 	// --
 
@@ -239,6 +219,19 @@ int result = RETURN_FAIL;
 			result = RETURN_OK;
 		goto bailout;
 	}
+
+	Forbid();
+	ProgramTask->tc_Node.ln_Name = "<NULL>";
+	task = FindTask("RVNC");
+	if (task) {
+		ProgramTask->tc_Node.ln_Name = prgname;
+		Signal(task, SIGBREAKF_CTRL_D | SIGBREAKF_CTRL_E);
+		Permit();
+		result = RETURN_OK;
+		goto bailout;
+	}
+	ProgramTask->tc_Node.ln_Name = "RVNC";
+	Permit();
 
 	if ( myOpenSystem( cfg ))
 	{
@@ -1417,6 +1410,7 @@ int cnt;
 						{
 							if ( cfg->cfg_WinData[cnt].Status != WINSTAT_Close )
 							{
+								cfg->cfg_WinData[cnt].Status = WINSTAT_Open;
 								cfg->cfg_WinData[cnt].OpenWin( cfg );
 							}
 						}
@@ -1546,10 +1540,13 @@ static void ShowConnectionFailure(struct Config *cfg, struct ClientNode *failed)
 			snprintf(reason, sizeof(reason), "%s", cn->cn_NetReason[0] ? cn->cn_NetReason :
 				"Check the address, password, and TLS settings.");
 			ULONG args[] = {(ULONG)reason};
-			myGUI_CloseViewerWindow(cfg);
-			cfg->cfg_WinData[WIN_Viewer].Status = WINSTAT_Close;
-			Remove(&cn->cn_Node);
+			if (GetHead(&cfg->cfg_ClientHeader) == &cn->cn_Node && !GetSucc(&cn->cn_Node)) {
+				myGUI_CloseViewerWindow(cfg);
+				cfg->cfg_WinData[WIN_Viewer].Status = WINSTAT_Close;
+			}
+			myGUI_RemoveViewerClient(cfg, cn);
 			myDeleteNode(cfg, cn);
+			GUI_RefreshRFB(cfg);
 			cfg->cfg_WinData[WIN_Main].Status = WINSTAT_Open;
 			myGUI_OpenMainWindow(cfg);
 			EasyRequestArgs(cfg->cfg_WinData[WIN_Main].WindowAdr, &request, NULL, args);
@@ -1572,7 +1569,7 @@ struct ClientNode *cn;
 
 	// Open Window or Push to front
 	cfg->cfg_WinData[WIN_Viewer].Status = WINSTAT_Open;
-	if (cfg->cfg_WinData[WIN_Viewer].OpenWin(cfg)) {
+	if (cfg->cfg_WinData[WIN_Viewer].OpenWin(cfg) || !cn->cn_ClickTab_Node) {
 		RFBSetSessionError(cn, "Could not open the viewer window.");
 		ShowConnectionFailure(cfg, cn);
 		return;

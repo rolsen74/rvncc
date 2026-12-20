@@ -1,18 +1,18 @@
 VERSION		EQU	1
-REVISION	EQU	2
+REVISION	EQU	3
 
 DATE	MACRO
-		dc.b '30.11.2026'
+		dc.b '20.12.2026'
 		ENDM
 
 VERS	MACRO
-		dc.b 'rVNCc 1.2'
+		dc.b 'rVNCc 1.3'
 		ENDM
 
 VSTRING	MACRO
-		dc.b 'rVNCc 1.2 (30.11.2026)',13,10,0
+		dc.b 'rVNCc 1.3 (20.12.2026)',13,10,0
 		ENDM
 
 VERSTAG	MACRO
-		dc.b 0,'$VER: rVNCc 1.2 (30.11.2026)',0
+		dc.b 0,'$VER: rVNCc 1.3 (20.12.2026)',0
 		ENDM

@@ -1,6 +1,6 @@
 # rVNCc
 
-rVNCc is a VNC client for PowerPC AmigaOS 4 with a ReAction interface.
+rVNCc is a VNC client for AmigaOS 4 with a ReAction viewer and for classic AmigaOS 3 with an Intuition viewer.
 
 ## Build
 
@@ -32,6 +32,42 @@ the SDK.
 
 The tree follows rVNCd's layout. Client code lives in `src/`, shared headers in
 `inc/`, AmigaOS 4 code in `sys_aos4/`, and the ReAction interface in `gui_ra/`.
+
+### AmigaOS 3
+
+The classic build uses VBCC and the AmigaOS 3 SDK with BSD socket headers.
+Pass an unpacked, unconfigured zlib source directory to link the in-memory
+codec routines into the Hunk executable.
+
+```sh
+make -f makefile_archive SYS=AOS3 ZLIB_SRC=/path/to/zlib
+```
+
+To include TightPNG, pass `PNG=1`, set `PNG_CFLAGS` and `PNG_LIBS` to an
+AmigaOS 3 static libpng with simplified read support, and set `PNG_LICENSE`
+to its license file when packaging.
+
+The archive is `rVNCc_aos3.lha`. It requires AmigaOS 3.1 or later, a running
+`bsdsocket.library` stack, and a true-color RTG public screen with
+`cybergraphics.library` support. Launch the Workbench icon, enter the endpoint,
+and enter the password in the masked requester. Leave the password blank for
+a server configured for no authentication.
+
+Use Ctrl+Alt+arrow keys to pan a desktop larger than the viewer. The Session
+menu sends clipboard text or disconnects. Disconnecting returns to the
+connection form with the last endpoint filled in.
+
+| Feature | AmigaOS 3 | AmigaOS 4 |
+| --- | --- | --- |
+| RFB 3.3, 3.7 and 3.8, desktop resize, keyboard and mouse | Supported | Supported |
+| Raw, CopyRect, RRE, CoRRE, Hextile, TRLE, Zlib, ZRLE, Tight and Tight Without Zlib | Supported | Supported |
+| Classic and Extended Clipboard text | Supported | Supported |
+| Wheel input | NewMouse-compatible events | Native wheel events |
+| TightPNG | Optional static libpng build | Included in the release |
+| Tight JPEG and VeNCrypt TLS | Unavailable | Included in the release |
+| Cursor shapes | Server-rendered cursor | RichCursor and server-rendered cursor |
+| File sharing and audio | Unavailable | rVNC sharing, UltraVNC transfers and audio |
+| Viewer | Intuition, one session | ReAction, multiple tabs |
 
 ## Run
 

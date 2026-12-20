@@ -14,7 +14,7 @@ void RVNCTLSClose(struct RVNCTLS *tls);
 int RVNCTLSRead(struct RVNCTLS *tls, struct SocketIFace *socket, int fd,
 	void *data, int length, int flags, struct Config *cfg, struct ClientNode *cn);
 int RVNCTLSWrite(struct RVNCTLS *tls, struct SocketIFace *socket, int fd,
-	const void *data, int length);
+	const void *data, int length, struct ClientNode *cn);
 int RVNCTLSPending(struct RVNCTLS *tls);
 void RVNCTLSLeaveReader(struct RVNCTLS *tls);
 

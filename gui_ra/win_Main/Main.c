@@ -307,41 +307,6 @@ bailout:
 
 // --
 
-static int myParseURL(struct ClientNode *cn, const char *text)
-{
-	const char *host, *separator;
-	char *end;
-	unsigned long port;
-	size_t size;
-	char address[16];
-	if (!text || !*text)
-		return TRUE;
-
-	host = strstr(text, "://");
-	host = host ? host + 3 : text;
-	separator = strchr(host, ':');
-	size = separator ? (size_t)(separator - host) : strlen(host);
-	if (!size || size >= 16)
-		return TRUE;
-
-	port = cn->cn_ServerPort;
-	if (separator)
-	{
-		if (separator[1] < '0' || separator[1] > '9')
-			return TRUE;
-		port = strtoul(separator + 1, &end, 10);
-		if (*end || !port || port > 65535)
-			return TRUE;
-	}
-	memcpy(address, host, size);
-	address[size] = 0;
-	cn->cn_ServerURL = myStrdup(address);
-	if (!cn->cn_ServerURL)
-		return TRUE;
-	cn->cn_ServerPort = port;
-	return FALSE;
-}
-
 // --
 
 static void GUIFunc_StartClient( struct Config *cfg )
@@ -372,7 +337,7 @@ int err;
 		goto bailout;
 	}
 
-	if ( myParseURL( cn, str ))
+	if ( RFBParseEndpoint( cn, str ))
 	{
 		struct EasyStruct request = {.es_StructSize = sizeof(request), .es_Title = "rVNCc",
 			.es_TextFormat = "Enter an IPv4 address and an optional port from 1 to 65535.", .es_GadgetFormat = "OK"};
@@ -413,6 +378,7 @@ int err;
 	PutMsg( CmdMsgPort, & msg->csc_Message );
 
 	myGUI_CloseMainWindow( cfg );
+	cfg->cfg_WinData[WIN_Main].Status = WINSTAT_Close;
 
 	err = FALSE;
 
@@ -476,6 +442,8 @@ BOOL theend;
 					case GID_Connect:
 					{
 						GUIFunc_StartClient( cfg );
+						if (!GUIObjects[GID_Window])
+							return;
 						break;
 					}
 
@@ -502,6 +470,7 @@ BOOL theend;
 	if ( theend )
 	{
 		myGUI_CloseMainWindow( cfg );
+		cfg->cfg_WinData[WIN_Main].Status = WINSTAT_Close;
 	}
 }
 

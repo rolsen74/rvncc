@@ -8,7 +8,11 @@
 
 static struct IFFHandle *open_clipboard(struct ClipboardHandle **clip, int mode)
 {
+#ifdef __amigaos4__
 	if (!IIFFParse)
+#else
+	if (!IFFParseBase)
+#endif
 		return NULL;
 	struct IFFHandle *iff = AllocIFF();
 	if (!iff)
@@ -116,13 +120,18 @@ static bool inflate_text(const uint8 *data, uint32 length, bool other_formats)
 	if (stream.avail_out || (result != Z_OK && result != Z_STREAM_END) || text[bytes - 1])
 		goto done;
 	if (!other_formats) {
-		if (result != Z_STREAM_END) {
+		if (result != Z_STREAM_END && stream.avail_in) {
 			stream.next_out = &extra;
 			stream.avail_out = 1;
-			if (Inflate(&stream, Z_FINISH) != Z_STREAM_END || !stream.avail_out)
+			result = Inflate(&stream, Z_NO_FLUSH);
+			if ((result != Z_OK && result != Z_STREAM_END) || !stream.avail_out)
 				goto done;
 		}
 		if (stream.avail_in)
+			goto done;
+		// TigerVNC ends a clipboard message at a byte-aligned Z_SYNC_FLUSH.
+		if (result != Z_STREAM_END &&
+		    (stream.data_type != 128 || length < 4 || memcmp(data + length - 4, "\0\0\xff\xff", 4)))
 			goto done;
 	}
 
@@ -154,7 +163,7 @@ done:
 
 static void receive_extended(struct ClientNode *cn, const uint8 *data, uint32 length)
 {
-	if (!IZ || length < 4)
+	if (!RFBZLibAvailable() || length < 4)
 		return;
 	uint32 flags = RFBGet32(data);
 	uint32 action = flags & 0xff000000;
@@ -181,7 +190,7 @@ static void receive_extended(struct ClientNode *cn, const uint8 *data, uint32 le
 			pending = CLIP_PROVIDE;
 
 		ObtainSemaphore(&cn->cn_Sema);
-		if (pending == CLIP_PROVIDE && !cn->cn_ClipboardText)
+		if (pending == CLIP_PROVIDE && !cn->cn_ClipboardPayload)
 			pending = 0;
 		cn->cn_ClipboardPending |= pending;
 		ReleaseSemaphore(&cn->cn_Sema);
@@ -243,17 +252,17 @@ static uint32 normalize_text(char *text, uint32 length)
 	return out;
 }
 
-static int provide_text(struct Config *cfg, struct ClientNode *cn, const uint8 *text, uint32 length)
+static uint8 *compress_text(const uint8 *text, uint32 length, uint32 *compressed_size)
 {
 	uint32 bytes = 1;
 	for (uint32 i = 0; i < length; ++i)
 		bytes += 1 + (text[i] >= 128 || text[i] == '\n');
 	if (bytes > RFB_CLIPBOARD_LIMIT)
-		return 0;
+		return NULL;
 	uint8 *plain = malloc(bytes + 4);
-	uint32 capacity = CompressBound(bytes + 4);
+	RFBZLibSize capacity = CompressBound(bytes + 4);
 	uint8 *compressed = malloc(capacity);
-	int failed = 0;
+	bool ok = false;
 	if (plain && compressed) {
 		uint32 prefix = htonl(bytes);
 		memcpy(plain, &prefix, sizeof(prefix));
@@ -270,13 +279,16 @@ static int provide_text(struct Config *cfg, struct ClientNode *cn, const uint8 *
 			}
 		}
 		*out = 0;
-		if (Compress2(compressed, &capacity, plain, bytes + 4, Z_DEFAULT_COMPRESSION) == Z_OK &&
-		    capacity <= RFB_CLIPBOARD_LIMIT - 4)
-			failed = send_extended(cfg, cn, CLIP_PROVIDE | CLIP_TEXT, compressed, capacity);
+		ok = Compress2(compressed, &capacity, plain, bytes + 4, Z_DEFAULT_COMPRESSION) == Z_OK &&
+			capacity <= RFB_CLIPBOARD_LIMIT - 4;
 	}
 	free(plain);
-	free(compressed);
-	return failed;
+	if (!ok) {
+		free(compressed);
+		return NULL;
+	}
+	*compressed_size = capacity;
+	return compressed;
 }
 
 int RFBSendClipboard(struct Config *cfg, struct ClientNode *cn, char *text, uint32 length)
@@ -286,17 +298,21 @@ int RFBSendClipboard(struct Config *cfg, struct ClientNode *cn, char *text, uint
 	uint32 peer = cn->cn_ClipboardPeer;
 	ReleaseSemaphore(&cn->cn_Sema);
 	if ((peer & (CLIP_NOTIFY | CLIP_TEXT)) == (CLIP_NOTIFY | CLIP_TEXT)) {
-		char *snapshot = malloc(length + 1);
-		if (!snapshot)
-			return 0;
-		memcpy(snapshot, text, length);
+		uint32 size = 0;
+		uint8 *payload = compress_text((const uint8 *)text, length, &size);
 		ObtainSemaphore(&cn->cn_Sema);
-		free(cn->cn_ClipboardText);
-		cn->cn_ClipboardText = snapshot;
-		cn->cn_ClipboardLength = length;
+		free(cn->cn_ClipboardPayload);
+		cn->cn_ClipboardPayload = payload;
+		cn->cn_ClipboardLength = size;
 		cn->cn_ClipboardPending &= ~CLIP_PROVIDE;
+		if (!payload) {
+			snprintf(cn->cn_MediaStatus, sizeof(cn->cn_MediaStatus),
+				"Could not prepare clipboard text for transfer.");
+		}
 		ReleaseSemaphore(&cn->cn_Sema);
-		return send_extended(cfg, cn, CLIP_NOTIFY | CLIP_TEXT, NULL, 0);
+		if (!payload)
+			RFBNotifyRefresh(cn);
+		return send_extended(cfg, cn, CLIP_NOTIFY | (payload ? CLIP_TEXT : 0), NULL, 0);
 	}
 	uint32 header[] = {htonl(6U << 24), htonl(length)};
 	return myNetSend(cfg, cn, header, sizeof(header)) != sizeof(header) ||
@@ -320,11 +336,12 @@ int RFBPollClipboard(struct Config *cfg, struct ClientNode *cn)
 	if ((pending & CLIP_REQUEST) && (peer & CLIP_TEXT) &&
 	    send_extended(cfg, cn, CLIP_REQUEST | CLIP_TEXT, NULL, 0))
 		return 1;
-	bool approved = cn->cn_ClipboardText && (peer & CLIP_TEXT);
+	bool approved = cn->cn_ClipboardPayload && (peer & CLIP_TEXT);
 	if ((pending & CLIP_NOTIFY) &&
 	    send_extended(cfg, cn, CLIP_NOTIFY | (approved ? CLIP_TEXT : 0), NULL, 0))
 		return 1;
 	if ((pending & CLIP_PROVIDE) && approved)
-		return provide_text(cfg, cn, (uint8 *)cn->cn_ClipboardText, cn->cn_ClipboardLength);
+		return send_extended(cfg, cn, CLIP_PROVIDE | CLIP_TEXT,
+			cn->cn_ClipboardPayload, cn->cn_ClipboardLength);
 	return 0;
 }
